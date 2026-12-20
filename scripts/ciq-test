@@ -161,6 +161,11 @@ done
 
 printf '\n=== Summary\n'
 for device in "${devices[@]}"; do
-    printf '  %-22s %s\n' "${device}" "${result[${device}]:-not run}"
+    res="${result[${device}]:-not run}"
+    printf '  %-22s %s\n' "${device}" "${res}"
+    # On GitHub Actions, failures also become annotations on the run.
+    if [[ -n "${GITHUB_ACTIONS:-}" && "${res}" != PASSED* && "${res}" != "built (tests not run)" ]]; then
+        printf '::error::%s: %s (see %s/%s/*.log)\n' "${device}" "${res}" "${OUT}" "${device}"
+    fi
 done
 exit ${failed}

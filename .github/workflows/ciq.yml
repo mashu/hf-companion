@@ -1,27 +1,12 @@
-name: Connect IQ build and test
+name: Checks
 
-# Two jobs:
+# Checks that need no Connect IQ SDK and no Garmin login: project consistency
+# (tools/check_project.py) and a Monkey C syntax check of every source and
+# test file.
 #
-#   static   no Garmin login needed. Project consistency checks
-#            (tools/check_project.py) and a Monkey C syntax check of every
-#            source and test file.
-#
-#   devices  builds the app for every product in manifest.xml (all Instinct and
-#            Fenix ids) and runs the unit tests in the Connect IQ simulator on
-#            each one (scripts/ciq-test). The tests parse the real feed, run
-#            the fetch / fallback / retry logic against a fake network, and
-#            draw every screen in every state, failing if text overflows.
-#
-# Optional setup (Settings > Secrets and variables > Actions):
-#   variable CIQ_GARMIN_LOGIN = true  turns on the Garmin login that downloads
-#            the device files. Off by default: without device files the
-#            device builds are skipped with a notice.
-#   secrets GARMIN_USERNAME, GARMIN_PASSWORD  an account with two-step
-#            verification OFF. With it on, each login sends a one-time code
-#            to the owner's phone and fails. The files are cached for a
-#            month, so the login runs about once a month.
-#   secret CIQ_DEVELOPER_KEY_B64  `base64 -w0 developer_key.der`. When set,
-#            pushes to main also export a signed HFCompanion.iq for the store.
+# Building for each watch and running the unit tests in the simulator needs
+# Garmin's device files, which need a Garmin login. That runs locally instead:
+#   docker compose run --rm ciq-test        (see README, Testing)
 
 on:
   push:
@@ -34,12 +19,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ciq-${{ github.ref }}
+  group: checks-${{ github.ref }}
   cancel-in-progress: true
-
-env:
-  CIQ_SDK_VERSION: "9.3.1"
-  SDK_MANAGER_CLI: github.com/lindell/connect-iq-sdk-manager-cli@v0.8.4
 
 jobs:
   static:
@@ -60,193 +41,3 @@ jobs:
           npm install --no-save --no-audit --no-fund --prefix tools/.npm \
             @markw65/prettier-plugin-monkeyc@1.0.70 prettier@3.10.3
           NODE_PATH=tools/.npm/node_modules node tools/parse-monkeyc.cjs source/*.mc test/*.mc
-
-  devices:
-    needs: static
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    env:
-      CIQ_HOME: /home/runner/.Garmin/ConnectIQ
-    steps:
-      - uses: actions/checkout@v5
-
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: "17"
-
-      - name: Simulator libraries
-        run: |
-          sudo apt-get update -qq
-          if ! sudo apt-get install -y -qq --no-install-recommends \
-              xvfb libwebkit2gtk-4.1-0 libjavascriptcoregtk-4.1-0 \
-              libsoup-3.0-0 libsecret-1-0 libusb-1.0-0; then
-            echo "::error::could not install the simulator libraries"
-            exit 1
-          fi
-
-      # ---- SDK: public download, no login --------------------------------
-      - name: Cache the SDK
-        id: sdk-cache
-        uses: actions/cache@v4
-        with:
-          path: ${{ env.CIQ_HOME }}/Sdks
-          key: ciq-sdk-${{ env.CIQ_SDK_VERSION }}
-
-      - name: Download the SDK
-        if: steps.sdk-cache.outputs.cache-hit != 'true'
-        run: |
-          base=https://developer.garmin.com/downloads/connect-iq/sdks
-          ua="hf-companion-ci (+https://github.com/${GITHUB_REPOSITORY})"
-          code=$(curl --silent --show-error --location --retry 3 --user-agent "${ua}" \
-            --write-out '%{http_code} %{content_type}' --output sdks.json "${base}/sdks.json") || true
-          echo "sdks.json: ${code}"
-          zip=$(jq -r --arg v "${CIQ_SDK_VERSION}" \
-            '.[] | select(.version == $v) | .linux' sdks.json 2>/dev/null || true)
-          if [ -z "${zip}" ] || [ "${zip}" = "null" ]; then
-            start=$(head -c 160 sdks.json 2>/dev/null | tr -d '\r\n' || true)
-            echo "::error::no SDK ${CIQ_SDK_VERSION} in ${base}/sdks.json (HTTP ${code}); reply starts: ${start}"
-            exit 1
-          fi
-          echo "SDK file: ${zip}"
-          if ! curl --fail --silent --show-error --location --retry 3 --user-agent "${ua}" \
-              --output sdk.zip "${base}/${zip}"; then
-            echo "::error::could not download ${base}/${zip}"
-            exit 1
-          fi
-          mkdir -p "${CIQ_HOME}/Sdks"
-          if ! unzip -q sdk.zip -d "${CIQ_HOME}/Sdks/${zip%.zip}"; then
-            echo "::error::${zip} is not a valid zip ($(stat -c %s sdk.zip) bytes)"
-            exit 1
-          fi
-          rm sdk.zip sdks.json
-
-      - name: Select the SDK
-        run: |
-          sdk=$(find "${CIQ_HOME}/Sdks" -mindepth 1 -maxdepth 1 -type d \
-            -name "connectiq-sdk-lin-${CIQ_SDK_VERSION}-*" | sort | tail -n 1)
-          if [ -z "${sdk}" ] || [ ! -x "${sdk}/bin/monkeyc" ]; then
-            echo "::error::no SDK ${CIQ_SDK_VERSION} with bin/monkeyc under ${CIQ_HOME}/Sdks"
-            exit 1
-          fi
-          printf '%s' "${sdk}" > "${CIQ_HOME}/current-sdk.cfg"
-          echo "${sdk}/bin" >> "${GITHUB_PATH}"
-          cat "${sdk}/bin/version.txt" 2>/dev/null || true
-
-      # ---- Device files: need a Garmin login, cached monthly --------------
-      - name: Cache month
-        id: month
-        run: echo "month=$(date -u +%Y-%m)" >> "${GITHUB_OUTPUT}"
-
-      - name: Cache the device files
-        id: devices-cache
-        uses: actions/cache@v4
-        with:
-          path: |
-            ${{ env.CIQ_HOME }}/Devices
-            ${{ env.CIQ_HOME }}/Fonts
-          key: ciq-devices-${{ hashFiles('manifest.xml') }}-${{ steps.month.outputs.month }}
-          restore-keys: |
-            ciq-devices-${{ hashFiles('manifest.xml') }}-
-
-      # The Garmin login only runs when the repository variable
-      # CIQ_GARMIN_LOGIN is "true". Use it only with an account that has
-      # two-step verification OFF: with it on, every run sends a one-time code
-      # to the account owner's phone and the login fails anyway.
-      - uses: actions/setup-go@v5
-        if: steps.devices-cache.outputs.cache-hit != 'true' && vars.CIQ_GARMIN_LOGIN == 'true'
-        with:
-          go-version: stable
-          cache: false
-
-      - name: Download the device files
-        if: steps.devices-cache.outputs.cache-hit != 'true' && vars.CIQ_GARMIN_LOGIN == 'true'
-        env:
-          GARMIN_USERNAME: ${{ secrets.GARMIN_USERNAME }}
-          GARMIN_PASSWORD: ${{ secrets.GARMIN_PASSWORD }}
-        run: |
-          if [ -z "${GARMIN_USERNAME}" ] || [ -z "${GARMIN_PASSWORD}" ]; then
-            if [ -d "${CIQ_HOME}/Devices" ]; then
-              echo "::warning::No Garmin secrets; using last month's device files."
-              exit 0
-            fi
-            echo "::error::Add the GARMIN_USERNAME and GARMIN_PASSWORD repository secrets (Settings > Secrets and variables > Actions) so CI can download the Connect IQ device files."
-            exit 1
-          fi
-          if ! go install "${SDK_MANAGER_CLI}"; then
-            echo "::error::could not install ${SDK_MANAGER_CLI}"
-            exit 1
-          fi
-          cli="$(go env GOPATH)/bin/connect-iq-sdk-manager-cli"
-          "${cli}" agreement accept || echo "::warning::could not accept the SDK agreement automatically"
-          if ! "${cli}" login; then
-            echo "::error::Garmin login failed: check GARMIN_USERNAME / GARMIN_PASSWORD (two-step login must be off for this account)"
-            exit 1
-          fi
-          # Fonts are needed by the simulator; older CLI versions lack the flag.
-          if ! "${cli}" device download --manifest manifest.xml --include-fonts \
-              && ! "${cli}" device download --manifest manifest.xml; then
-            echo "::error::connect-iq-sdk-manager-cli could not download the device files"
-            exit 1
-          fi
-
-      - name: Check every product has its device files
-        run: |
-          if [ ! -d "${CIQ_HOME}/Devices" ]; then
-            echo "::notice::No Connect IQ device files, so device builds and tests are skipped. See README, GitHub Actions setup."
-            echo "SKIP_DEVICES=1" >> "${GITHUB_ENV}"
-            exit 0
-          fi
-          missing=0
-          for id in $(scripts/ciq-products); do
-            if [ ! -f "${CIQ_HOME}/Devices/${id}/compiler.json" ]; then
-              echo "::error::device files for ${id} were not downloaded"
-              missing=1
-            fi
-          done
-          ls "${CIQ_HOME}/Devices"
-          if [ -z "$(ls -A "${CIQ_HOME}/Fonts" 2>/dev/null)" ]; then
-            echo "::warning::no fonts in ${CIQ_HOME}/Fonts; the simulator may not start"
-          fi
-          exit ${missing}
-
-      # ---- Build + unit tests on every product -----------------------------
-      - name: Developer key
-        if: env.SKIP_DEVICES != '1'
-        env:
-          KEY_B64: ${{ secrets.CIQ_DEVELOPER_KEY_B64 }}
-        run: |
-          if [ -n "${KEY_B64}" ]; then
-            mkdir -p .ciq
-            printf '%s' "${KEY_B64}" | base64 -d > .ciq/developer_key.der
-            echo "CIQ_DEVELOPER_KEY=${PWD}/.ciq/developer_key.der" >> "${GITHUB_ENV}"
-            echo "HAVE_KEY=1" >> "${GITHUB_ENV}"
-          else
-            echo "No CIQ_DEVELOPER_KEY_B64 secret: test builds use a throwaway key."
-          fi
-
-      - name: Build and test every product
-        if: env.SKIP_DEVICES != '1'
-        run: scripts/ciq-test   # prints an ::error:: line for each failing device
-
-      - name: Export the store package
-        if: env.SKIP_DEVICES != '1' && env.HAVE_KEY == '1' && github.event_name == 'push' && github.ref == 'refs/heads/main'
-        run: |
-          if ! monkeyc -e -r -w -f monkey.jungle -o build/HFCompanion.iq \
-              -y "${CIQ_DEVELOPER_KEY}"; then
-            echo "::error::exporting HFCompanion.iq failed"
-            exit 1
-          fi
-          ls -l build/HFCompanion.iq
-
-      - name: Upload builds and logs
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: ciq-build
-          if-no-files-found: ignore
-          path: |
-            build/**/*.log
-            build/**/*.prg
-            build/*.iq
-            build/*.log

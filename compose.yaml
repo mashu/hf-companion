@@ -1,7 +1,9 @@
 services:
+  # SDK Manager and builds (Ubuntu 22.04).
   ciq:
     build:
       context: .
+      target: ciq
       args:
         UID: ${CIQ_UID:-1000}
         GID: ${CIQ_GID:-1000}
@@ -22,6 +24,27 @@ services:
       - ciq-cache:/home/ciq/.cache
       # Optional X11 support for the graphical SDK Manager and simulator.
       - /tmp/.X11-unix:/tmp/.X11-unix
+
+  # Build + unit tests in the simulator for every product (Ubuntu 24.04,
+  # headless under Xvfb). Uses the SDK and device files installed above.
+  #   docker compose run --rm ciq-test                         all products
+  #   docker compose run --rm ciq-test scripts/ciq-test instinct2
+  ciq-test:
+    build:
+      context: .
+      target: ciq-test
+      args:
+        UID: ${CIQ_UID:-1000}
+        GID: ${CIQ_GID:-1000}
+    image: hfcompanion-ciq-test:noble
+    environment:
+      CIQ_SKIP_SIM: ${CIQ_SKIP_SIM:-}
+      CIQ_SIM_TIMEOUT: ${CIQ_SIM_TIMEOUT:-}
+    volumes:
+      - .:/workspace
+      - ciq-sdk:/home/ciq/.Garmin
+      - ciq-config:/home/ciq/.config
+      - ciq-cache:/home/ciq/.cache
 
 volumes:
   ciq-sdk:

@@ -6,8 +6,9 @@ and optional phone-network use. HF Companion is built to keep all three tiny.
 This guide shows how to measure each, both in the simulator and on the watch.
 
 The behaviour checked by hand below is also covered by the unit tests in
-`test/` (fetch policy, fallback, no retry loops, layout on every device), which
-run on every push; see the Testing section of the README.
+`test/` (fetch policy, fallback, no retry loops, layout on every device); run
+them with `docker compose run --rm ciq-test`, see the Testing section of the
+README.
 
 ## What can and can't be simulated
 

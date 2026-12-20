@@ -18,10 +18,15 @@
 #   CIQ_OUT            output folder (default build)
 #   CIQ_SKIP_SIM=1     build only; do not start the simulator
 #   CIQ_SIM_TIMEOUT    seconds to wait for each device's tests (default 300)
+#   CIQ_USE_DISPLAY=1  show the simulator on $DISPLAY instead of a private
+#                      Xvfb display (the default whenever Xvfb is installed)
 #
 # Needs the SDK bin folder on PATH (docker/ciq-entrypoint.sh does that) and the
-# device files for every product (SDK Manager, or connect-iq-sdk-manager in
-# CI). Without a display it starts Xvfb itself.
+# device files for every product (SDK Manager). Which image runs the simulator
+# depends on the SDK: 9.3.1 and newer need glibc 2.38 and WebKitGTK 4.1
+# (docker compose run --rm ciq-test, Ubuntu 24.04); 9.3.0 and older need
+# WebKitGTK 4.0 (docker compose run --rm ciq scripts/ciq-test, Ubuntu 22.04).
+# The script checks this before starting the simulator.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -75,13 +80,43 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Starts Xvfb on a free display number and exports DISPLAY for it.
+start_xvfb() {
+    local fdfile="${OUT}/xvfb.display" n=0
+    : >"${fdfile}"
+    Xvfb -displayfd 3 -screen 0 1280x1024x24 -nolisten tcp \
+        3>"${fdfile}" >"${OUT}/xvfb.log" 2>&1 &
+    XVFB_PID=$!
+    while [[ ! -s "${fdfile}" && ${n} -lt 100 ]]; do
+        sleep 0.1
+        n=$((n + 1))
+    done
+    [[ -s "${fdfile}" ]] || die "Xvfb did not start (see ${OUT}/xvfb.log)"
+    DISPLAY=":$(tr -d '[:space:]' <"${fdfile}")"
+    export DISPLAY
+}
+
+# Stops early, with the fix, when this SDK's simulator cannot run here.
+check_simulator_libraries() {
+    local missing version
+    missing="$(ldd "${SDK_BIN}/simulator" 2>&1 | grep 'not found' || true)"
+    [[ -z "${missing}" ]] && return 0
+    version="$(tr -d '[:space:]' <"${SDK_BIN}/version.txt" 2>/dev/null || echo '?')"
+    printf '%s\n' "${missing}" >&2
+    die "the simulator of SDK ${version} cannot start on this system (above).
+  SDK 9.3.1 and newer: docker compose run --rm ciq-test
+  SDK 9.3.0 and older: docker compose run --rm ciq scripts/ciq-test
+  or build only: CIQ_SKIP_SIM=1 scripts/ciq-test"
+}
+
 start_simulator() {
-    if [[ -z "${DISPLAY:-}" ]]; then
-        command -v Xvfb >/dev/null 2>&1 || die "no DISPLAY and no Xvfb to provide one"
-        Xvfb :99 -screen 0 1280x1024x24 -nolisten tcp >"${OUT}/xvfb.log" 2>&1 &
-        XVFB_PID=$!
-        export DISPLAY=:99
-        sleep 2
+    check_simulator_libraries
+    if [[ "${CIQ_USE_DISPLAY:-0}" == "1" && -n "${DISPLAY:-}" ]]; then
+        printf 'Simulator on %s\n' "${DISPLAY}"
+    elif command -v Xvfb >/dev/null 2>&1; then
+        start_xvfb
+    elif [[ -z "${DISPLAY:-}" ]]; then
+        die "no DISPLAY and no Xvfb to provide one (apt install xvfb)"
     fi
     "${SDK_BIN}/simulator" >"${OUT}/simulator.log" 2>&1 &
     SIM_PID=$!
@@ -161,11 +196,6 @@ done
 
 printf '\n=== Summary\n'
 for device in "${devices[@]}"; do
-    res="${result[${device}]:-not run}"
-    printf '  %-22s %s\n' "${device}" "${res}"
-    # On GitHub Actions, failures also become annotations on the run.
-    if [[ -n "${GITHUB_ACTIONS:-}" && "${res}" != PASSED* && "${res}" != "built (tests not run)" ]]; then
-        printf '::error::%s: %s (see %s/%s/*.log)\n' "${device}" "${res}" "${OUT}" "${device}"
-    fi
+    printf '  %-22s %s\n' "${device}" "${result[${device}]:-not run}"
 done
 exit ${failed}

@@ -171,8 +171,10 @@ See [PROFILING.md](PROFILING.md) for using it to check battery and CPU cost.
 
 ## Testing
 
-Everything below runs automatically on every push and pull request
-(`.github/workflows/ciq.yml`), and can be run locally.
+The unit tests run locally, in Docker or with a native SDK, because the
+simulator needs Garmin's device files, which need your Garmin login. The
+checks that need no SDK also run on GitHub on every push and pull request
+(`.github/workflows/ciq.yml`).
 
 ### Unit tests (Monkey C, in the simulator)
 
@@ -199,7 +201,15 @@ release build):
   test.** It also checks the footer names the right button on each watch, and
   that buttons, taps and swipes do what the table above says.
 
-Run them on every product in `manifest.xml`:
+Run them on every product in `manifest.xml` (see
+[Docker development environment](#docker-development-environment) for the
+one-time setup):
+
+```sh
+CIQ_UID=$(id -u) CIQ_GID=$(id -g) docker compose run --rm ciq-test
+```
+
+or with a native SDK on Linux:
 
 ```sh
 scripts/ciq-test                    # all products
@@ -207,10 +217,12 @@ scripts/ciq-test instinct2 fenix7x  # just these
 CIQ_SKIP_SIM=1 scripts/ciq-test     # build only, no simulator
 ```
 
-It builds a normal and a test `.prg` per device, starts the simulator (under
-Xvfb when there is no display), runs the tests and prints a summary; the exit
-code is 1 if anything failed. It needs the SDK and the device files from the
-SDK Manager. Without `.ciq/developer_key.der` it signs with a throwaway key.
+It builds a normal and a test `.prg` per device, starts the simulator on its
+own Xvfb display (set `CIQ_USE_DISPLAY=1` to watch it on yours), runs the
+tests and prints a summary. The exit code is 1 if anything failed. It needs
+the SDK and the device files from the SDK Manager, and checks before starting
+that the simulator's libraries are present, naming the Docker service to use
+if not. Without `.ciq/developer_key.der` it signs with a throwaway key.
 
 ### Checks without the SDK
 
@@ -226,27 +238,18 @@ properties, the 65×65 launcher icon, that the mirror URL matches the mirror
 workflow, and that test files cannot leak into release builds.
 `parse-monkeyc.cjs` is a Monkey C syntax check that needs no Garmin login.
 
-### GitHub Actions setup
+### GitHub Actions
 
-The **static** job (project checks and syntax check) needs nothing and runs
-on every push. The **devices** job downloads the free SDK itself, but Garmin
-only gives out the device files to a logged-in account, and a CI login cannot
-answer a two-step verification prompt. So the login is **off by default**:
-without device files the devices job is skipped with a notice, and you run
-`scripts/ciq-test` locally (in Docker) instead.
+Two workflows, neither needs secrets:
 
-To have CI build and test every product, use a Garmin account with two-step
-verification **turned off** (for example a separate developer account, not
-your personal one), then:
+- **Checks** (`ciq.yml`): the two checks above, on every push and pull
+  request.
+- **Feed mirror** (`feed-mirror.yml`): the hourly copy of the feed (see
+  [Where the data comes from](#where-the-data-comes-from-and-why-instinct-did-not-update)).
 
-| Setting | |
-|---|---|
-| Secrets `GARMIN_USERNAME`, `GARMIN_PASSWORD` | That account. Used by [connect-iq-sdk-manager-cli](https://github.com/lindell/connect-iq-sdk-manager-cli) about once a month; the device files are cached. |
-| Variable `CIQ_GARMIN_LOGIN` = `true` | Turns the login on (**Settings → Secrets and variables → Actions → Variables**). |
-| Secret `CIQ_DEVELOPER_KEY_B64` (optional) | `base64 -w0 .ciq/developer_key.der`. Pushes to `main` then also build a signed `HFCompanion.iq` (download it from the run's **ciq-build** artifact). |
-
-Never turn the login on for an account with two-step verification: every run
-would send a one-time code to the phone and the login would still fail.
+Nothing logs in to Garmin from GitHub. If you added `GARMIN_USERNAME` /
+`GARMIN_PASSWORD` repository secrets, they are no longer used and can be
+deleted (**Settings → Secrets and variables → Actions**).
 
 ## Battery
 
@@ -342,8 +345,8 @@ CIQ_UID=$(id -u) CIQ_GID=$(id -g) docker compose run --rm ciq bash -lc \
   'monkeyc -e -r -f monkey.jungle -o HFCompanion.iq -y .ciq/developer_key.der'
 ```
 
-(or let CI build it: see `CIQ_DEVELOPER_KEY_B64` above). The unit tests in
-`test/` are annotated `(:test)` and are left out of this package.
+The unit tests in `test/` are annotated `(:test)` and are left out of this
+package.
 
 The installed Docker SDK inventory must recognise every product listed in
 `manifest.xml`. SDK 9.2.0 and later provide the Fenix 8, Fenix 7X, Fenix 8
@@ -365,7 +368,7 @@ You need the free **Connect IQ SDK** and the **Monkey C** extension for VS Code.
 
 1. Install the SDK via the [Connect IQ SDK Manager](https://developer.garmin.com/connect-iq/sdk/)
    and download the device files for Fenix 8, Fenix 8 Pro, Fenix 7X and
-   Instinct 2 (API level 5.2.0 devices require SDK ≥ 8.3.0; CI uses 9.3.1).
+   Instinct 2 (API level 5.2.0 devices require SDK ≥ 8.3.0; tested with 9.3.1).
 2. Open this folder in VS Code.
 3. **Verify the product ids**:
    `Ctrl/Cmd-Shift-P` → **"Monkey C: Edit Products"** → select Fenix 8 Pro
@@ -389,12 +392,20 @@ unit tests from VS Code: **"Monkey C: Run Tests"**, or `scripts/ciq-test`.
 
 ### Docker development environment
 
-The SDK Manager bundled by Garmin is linked to the obsolete WebKitGTK 4.0
-libraries. `Dockerfile` uses Ubuntu 22.04, the last Ubuntu LTS that provides
-those exact libraries, so the host does not need legacy packages. It also
-installs the WebKitGTK 4.1 / libsoup 3 libraries that the SDK 9 simulator
-needs, and Xvfb, so `scripts/ciq-test` runs inside the container without a
-display.
+`Dockerfile` builds two images; `compose.yaml` has a service for each. Both
+share the SDK and device files through the `ciq-sdk` volume:
+
+- **`ciq`** (Ubuntu 22.04): the SDK Manager and builds. Garmin's SDK Manager
+  is linked to the obsolete WebKitGTK 4.0 libraries, and 22.04 is the last
+  Ubuntu LTS that provides them, so the host does not need legacy packages.
+- **`ciq-test`** (Ubuntu 24.04): `scripts/ciq-test`, headless under Xvfb.
+  The SDK 9.3.1 simulator needs glibc 2.38 and WebKitGTK 4.1, which 22.04
+  does not have.
+
+Which one runs the simulator depends on the SDK installed: **9.3.1 and newer
+→ `ciq-test`**; 9.3.0 and older still use WebKitGTK 4.0 → run
+`scripts/ciq-test` in the `ciq` service instead. `scripts/ciq-test` tells you
+if you picked the wrong one.
 
 Run the following commands from the project directory:
 ```sh
@@ -403,7 +414,7 @@ cd /home/mateusz/HFCompanion
 If running them elsewhere, replace `docker compose` with
 `docker compose -f /home/mateusz/HFCompanion/compose.yaml`.
 
-After changing the Docker files, rebuild with:
+After changing the Docker files, rebuild both images with:
 ```sh
 CIQ_UID=$(id -u) CIQ_GID=$(id -g) docker compose build
 ```
@@ -429,10 +440,17 @@ CIQ_UID=$(id -u) CIQ_GID=$(id -g) docker compose build
    CIQ_UID=$(id -u) CIQ_GID=$(id -g) docker compose run --rm ciq scripts/ciq-keygen
    ```
    This writes private material under `.ciq/`, which is ignored by Git.
-3. Build and unit-test every product (headless, no X11 needed):
+3. Build and unit-test every product (headless, no X11 needed). With SDK
+   9.3.1 or newer:
+   ```sh
+   CIQ_UID=$(id -u) CIQ_GID=$(id -g) docker compose run --rm ciq-test
+   ```
+   Only some devices: append `scripts/ciq-test instinct2 fenix7x`. With SDK
+   9.3.0 or older:
    ```sh
    CIQ_UID=$(id -u) CIQ_GID=$(id -g) docker compose run --rm ciq scripts/ciq-test
    ```
+   The results end with a summary per device; logs are in `build/<device>/`.
 4. Build one sideload `.prg`:
    ```sh
    CIQ_UID=$(id -u) CIQ_GID=$(id -g) docker compose run --rm ciq scripts/ciq-build
@@ -491,7 +509,7 @@ scripts/ciq-products             product ids from manifest.xml
 scripts/ciq-build, ciq-keygen    single build, signing key
 tools/check_project.py           consistency checks (no SDK needed)
 tools/parse-monkeyc.cjs          Monkey C syntax check (no SDK needed)
-.github/workflows/ciq.yml        CI: checks, build and tests for every product
+.github/workflows/ciq.yml        CI: checks that need no SDK
 .github/workflows/feed-mirror.yml  hourly text/plain copy of the feed
 PROFILING.md                     how to measure CPU / memory / battery
 ```

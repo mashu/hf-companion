@@ -228,17 +228,25 @@ workflow, and that test files cannot leak into release builds.
 
 ### GitHub Actions setup
 
-The **devices** job downloads the free SDK itself, but Garmin only gives out
-the device files to a logged-in account. Add these repository secrets
-(**Settings → Secrets and variables → Actions**):
+The **static** job (project checks and syntax check) needs nothing and runs
+on every push. The **devices** job downloads the free SDK itself, but Garmin
+only gives out the device files to a logged-in account, and a CI login cannot
+answer a two-step verification prompt. So the login is **off by default**:
+without device files the devices job is skipped with a notice, and you run
+`scripts/ciq-test` locally (in Docker) instead.
 
-| Secret | |
+To have CI build and test every product, use a Garmin account with two-step
+verification **turned off** (for example a separate developer account, not
+your personal one), then:
+
+| Setting | |
 |---|---|
-| `GARMIN_USERNAME`, `GARMIN_PASSWORD` | A Garmin account without two-step login. Used about once a month (the device files are cached) by [connect-iq-sdk-manager-cli](https://github.com/lindell/connect-iq-sdk-manager-cli). |
-| `CIQ_DEVELOPER_KEY_B64` (optional) | `base64 -w0 .ciq/developer_key.der`. Pushes to `main` then also build a signed `HFCompanion.iq` (download it from the run's **ciq-build** artifact). |
+| Secrets `GARMIN_USERNAME`, `GARMIN_PASSWORD` | That account. Used by [connect-iq-sdk-manager-cli](https://github.com/lindell/connect-iq-sdk-manager-cli) about once a month; the device files are cached. |
+| Variable `CIQ_GARMIN_LOGIN` = `true` | Turns the login on (**Settings → Secrets and variables → Actions → Variables**). |
+| Secret `CIQ_DEVELOPER_KEY_B64` (optional) | `base64 -w0 .ciq/developer_key.der`. Pushes to `main` then also build a signed `HFCompanion.iq` (download it from the run's **ciq-build** artifact). |
 
-Without the Garmin secrets the **static** job still runs and the **devices**
-job fails with a message saying which secrets to add.
+Never turn the login on for an account with two-step verification: every run
+would send a one-time code to the phone and the login would still fail.
 
 ## Battery
 

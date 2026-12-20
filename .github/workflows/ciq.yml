@@ -12,11 +12,15 @@ name: Connect IQ build and test
 #            the fetch / fallback / retry logic against a fake network, and
 #            draw every screen in every state, failing if text overflows.
 #
-# One-time setup (Settings > Secrets and variables > Actions):
-#   GARMIN_USERNAME, GARMIN_PASSWORD  a Garmin account (no two-step login) used
-#            only to download the device files. They are cached for a month,
-#            so the login runs about once a month.
-#   CIQ_DEVELOPER_KEY_B64  optional: `base64 -w0 developer_key.der`. When set,
+# Optional setup (Settings > Secrets and variables > Actions):
+#   variable CIQ_GARMIN_LOGIN = true  turns on the Garmin login that downloads
+#            the device files. Off by default: without device files the
+#            device builds are skipped with a notice.
+#   secrets GARMIN_USERNAME, GARMIN_PASSWORD  an account with two-step
+#            verification OFF. With it on, each login sends a one-time code
+#            to the owner's phone and fails. The files are cached for a
+#            month, so the login runs about once a month.
+#   secret CIQ_DEVELOPER_KEY_B64  `base64 -w0 developer_key.der`. When set,
 #            pushes to main also export a signed HFCompanion.iq for the store.
 
 on:

@@ -1,9 +1,10 @@
 import Toybox.Lang;
 import Toybox.WatchUi;
 
-// START/ENTER or a screen tap refreshes the propagation screen. A horizontal
-// swipe or page button switches between propagation and the static Morse table.
-// MENU toggles the propagation diagnostics overlay. BACK exits normally.
+// START/ENTER or a screen tap refreshes the propagation screen. On Fenix
+// (AMOLED and colour MIP), a horizontal swipe or page button switches to the
+// Morse table. Instinct 2/2X stay on propagation only. MENU toggles
+// diagnostics. BACK exits normally.
 class HFCompanionDelegate extends WatchUi.BehaviorDelegate {
 
     var _view;

@@ -59,6 +59,22 @@ module Gfx {
         }
     }
 
+    // Flat stadium for 64-colour MIP. Gradients band on ARGB2222; a single
+    // palette colour stays crisp in sunlight.
+    function solidPill(dc as Graphics.Dc, x as Number, y as Number,
+                       w as Number, h as Number,
+                       color as Number, r as Number) as Void {
+        if (r > h / 2) { r = h / 2; }
+        if (r > w / 2) { r = w / 2; }
+        if (r < 1) { r = 1; }
+        dc.setColor(color, Graphics.COLOR_TRANSPARENT);
+        if (dc has :fillRoundedRectangle) {
+            dc.fillRoundedRectangle(x, y, w, h, r);
+        } else {
+            dc.fillRectangle(x, y, w, h);
+        }
+    }
+
     // Point on a circle. Angle in degrees, 0 = east, 90 = north (screen top).
     function px(cx as Number, r as Number, deg as Float) as Number {
         return (cx + r * Math.cos(deg * Math.PI / 180.0)).toNumber();

@@ -1,9 +1,12 @@
 # HF Companion — HF Propagation for Garmin Fenix 8 Pro
 
-A stylish, dark, at-a-glance view of current HF band propagation conditions on
-your wrist. Built for the **Fenix 8 Pro 51mm** and **Fenix 8 51mm** (both
-454×454 AMOLED), with their 47mm counterparts covered by Garmin's shared
-Connect IQ product IDs.
+A stylish, at-a-glance view of current HF band propagation conditions on
+your wrist. Built for **Fenix 8 Pro / Fenix 8 51mm** (454×454 AMOLED), **Fenix 9
+Pro 51mm** (466×466 AMOLED), **Fenix 7X Solar / Fenix 8 Solar 51mm / Fenix 9 Pro
+Solar 51mm** (280×280 64-colour MIP), and **Instinct 2 Solar / Instinct 2X
+Solar** (176×176 1-bit MIP). Garmin's shared Connect IQ IDs also cover the
+47mm Fenix 8 AMOLED siblings, Instinct 2 / Dual Power / dēzl, and the 7X Pro
+Solar variants.
 
 Data comes from **N0NBH's solar-terrestrial feed** at
 [hamqsl.com](https://www.hamqsl.com/solar.html) — the same source used by most
@@ -69,11 +72,16 @@ overlay (battery, memory, render time, redraw count, request count).
 The face is built around a single signature element: a curved **solar-flux
 gauge** hugging the top bezel, filling clockwise as the flux rises — the
 instrument language shared by Garmin's own faces and radio propagation meters.
-Below it, the four HF band groups read as a carded list of glossy gradient
-pills, and a second short arc across the bottom bezel encodes the geomagnetic
-state. Everything (gauge sweep, pill gloss, background, geomag arc) is a real
-gradient drawn programmatically — no image assets — so it stays crisp at any
-size and adds nothing to memory or battery cost.
+On AMOLED Fenix watches the four HF band groups read as a carded list of glossy
+gradient pills, with a second short arc across the bottom bezel for the
+geomagnetic state. Everything (gauge sweep, pill gloss, background, geomag
+arc) is drawn programmatically — no image assets.
+
+**Colour MIP** (Fenix 7X Solar, Fenix 8 Solar 51mm, Fenix 9 Pro Solar 51mm) uses
+the same layout with a 64-colour palette: solid black background and flat
+condition chips (cyan / amber / violet) instead of gradients, which would
+dither on ARGB2222. **Instinct 2 / 2X** stay on a compact black-and-white
+layout.
 
 ## Battery
 
@@ -95,6 +103,9 @@ What keeps it light:
   requests never auto-retry.
 - **AMOLED-friendly rendering.** True-black background (pixels off) with colour
   used sparingly as signal, so the panel draws little current on the rare redraw.
+- **MIP-friendly rendering.** Colour MIP skips anti-aliasing and per-pixel
+  gradients; Instinct 1-bit MIP draws a compact mono layout. Both stay static
+  between data changes.
 
 Net effect: opening it for a glance uses only a few screen draws; a small HTTPS
 GET occurs only after you explicitly request a refresh (or opt in to on-open
@@ -107,14 +118,25 @@ drain for a viewing session.
 
 ## Publishing to the Connect IQ Store
 
-HF Companion is a `watch-app`, not a watch face. The manifest packages the two
-454×454 AMOLED product groups:
+HF Companion is a `watch-app`, not a watch face. The manifest packages AMOLED
+Fenix 8/9, colour-MIP Fenix Solar, and Instinct 2:
 
-- `fenix8pro47mm` — Fenix 8 Pro **47mm and 51mm**.
-- `fenix847mm` — non-Pro Fenix 8 **47mm and 51mm**.
+- `fenix8pro47mm` — Fenix 8 Pro **47mm and 51mm** (454×454 AMOLED).
+- `fenix847mm` — non-Pro Fenix 8 **47mm and 51mm** (454×454 AMOLED).
+- `fenix9pro51mm` — Fenix 9 Pro **51mm** (466×466 AMOLED). This is a separate
+  id from Fenix 8 Pro; the 51mm AMOLED Fenix 9 Pro is not a Solar MIP watch.
+- `fenix7x` — Fenix 7X / **7X Solar** / tactix 7 / quatix 7X Solar / Enduro 2
+  (280×280 64-colour MIP).
+- `fenix7xpro` / `fenix7xpronowifi` — Fenix 7X Pro Solar (same 280×280 MIP).
+- `fenix8solar51mm` — Fenix 8 Solar 51mm / tactix 8 Solar 51mm (280×280 MIP).
+- `fenix9prosolar51mm` — Fenix 9 Pro Solar **51mm** (280×280 64-colour MIP).
+- `instinct2` — Instinct 2 / **Solar** / Dual Power / dēzl Edition (176×176
+  1-bit MIP). Garmin uses one product id for all of these SKUs.
+- `instinct2x` — Instinct 2X Solar (same 176×176 1-bit MIP screen as `instinct2`).
 
-Garmin uses the 47mm suffix as the shared Connect IQ identifier; there is no
-separate `fenix8pro51mm` or `fenix851mm` product ID to add.
+Garmin uses the 47mm suffix as the shared Connect IQ identifier for Fenix 8
+AMOLED 47/51mm; there is no separate `fenix8pro51mm` or `fenix851mm` product ID.
+Instinct 2S Solar (`instinct2s`, 163×156) is a different id and is not packaged.
 
 The on-watch launcher artwork is
 `resources/drawables/launcher_icon.png` (currently 80×80 PNG), referenced by
@@ -135,9 +157,11 @@ CIQ_UID=$(id -u) CIQ_GID=$(id -g) docker compose run --rm ciq bash -lc \
 ```
 
 The installed Docker SDK inventory must recognise every product listed in
-`manifest.xml`. SDK 9.2.0 provides both `fenix8pro47mm` and `fenix847mm`, which
-cover the intended 51mm AMOLED models. The separately named
-`fenix8solar51mm` is a 280×280 MIP device and is intentionally excluded.
+`manifest.xml`. SDK 9.2.0 provides the Fenix 8, Fenix 7X, Fenix 8 Solar 51mm,
+and Instinct 2 IDs. Fenix 9 Pro 51mm (`fenix9pro51mm`, `fenix9prosolar51mm`)
+needs the Fenix 9 device pack from SDK Manager (the watches shipped after
+SDK 9.2.0). Those two ids are commented in `manifest.xml` until that pack is
+installed; uncomment them before exporting a store `.iq` that includes Fenix 9.
 
 Keep `.ciq/developer_key.der` private and retain it permanently: future store
 updates must be signed with the same key. Register a Garmin Developer account,
@@ -155,13 +179,15 @@ You need the free **Connect IQ SDK** and the **Monkey C** extension for VS Code.
 2. Open this folder in VS Code.
 3. **Verify the product ids**:
    `Ctrl/Cmd-Shift-P` → **"Monkey C: Edit Products"** → select Fenix 8 Pro
-   47mm and Fenix 8 47mm. Garmin uses these shared IDs for the corresponding
-   51mm AMOLED models.
+   47mm, Fenix 8 47mm, Fenix 9 Pro 51mm, Fenix 7X, Fenix 7X Pro, Fenix 8 Solar
+   51mm, Fenix 9 Pro Solar 51mm, Instinct 2, and Instinct 2X. Garmin uses the
+   47mm IDs for Fenix 8 51mm AMOLED; Instinct 2 Solar shares `instinct2`.
 4. Build a sideload package:
    `Ctrl/Cmd-Shift-P` → **"Monkey C: Build for Device"** → pick Fenix 8 Pro
-   47mm (for a Pro 51mm) or Fenix 8 47mm (for a non-Pro 51mm). Or from the CLI:
+   47mm (for a Pro 51mm AMOLED), `fenix7x` (for 7X Solar), or
+   `fenix9prosolar51mm` (for 51mm Fenix 9 Pro Solar). Or from the CLI:
    ```
-   monkeyc -f monkey.jungle -d fenix8pro47mm -o HFCompanion.prg -y <your_developer_key.der>
+   monkeyc -f monkey.jungle -d fenix7x -o HFCompanion.prg -y <your_developer_key.der>
    ```
 5. Copy the resulting `HFCompanion.prg` to `GARMIN/APPS/` on the watch over USB, then
    eject. It appears in the activity/app list.
@@ -213,27 +239,44 @@ CIQ_UID=$(id -u) CIQ_GID=$(id -g) docker compose build
    ```
 
 The installed Fenix 8 bundle provides `fenix8pro47mm` (Pro 47mm/51mm) and
-`fenix847mm` (non-Pro 47mm/51mm). The build helper's default is
-`fenix8pro47mm`; use `CIQ_DEVICE=fenix847mm` to build the non-Pro target. The
-simulator is graphical; use the native SDK/VS Code integration for the most
-reliable simulator and USB-device workflows.
+`fenix847mm` (non-Pro 47mm/51mm). Colour MIP Fenix ids in the same SDK are
+`fenix7x`, `fenix7xpro`, `fenix7xpronowifi`, and `fenix8solar51mm`. Instinct 2
+Solar is `instinct2`; Instinct 2X Solar is `instinct2x`. The build helper's
+default is `fenix8pro47mm`; set `CIQ_DEVICE=fenix7x` (or another id above) for
+MIP targets. The simulator is graphical; use the native SDK/VS Code integration
+for the most reliable simulator and USB-device workflows.
 
-#### Fenix 8 51mm target mapping
+#### Target mapping
 
-No additional SDK Manager package is needed for the 51mm AMOLED models. In
-SDK 9.2.0, Garmin maps each 51mm watch to the same product definition as its
-47mm sibling:
+No extra SDK Manager package is needed for Fenix 8 51mm AMOLED. In SDK 9.2.0,
+Garmin maps each of those 51mm watches to the same product definition as its
+47mm sibling. Colour MIP and Fenix 9 51mm each have their own ids:
 
 - Fenix 8 Pro 51mm → `fenix8pro47mm` (454×454 AMOLED)
 - Fenix 8 51mm → `fenix847mm` (454×454 AMOLED)
-- Fenix 8 Solar 51mm → `fenix8solar51mm` (280×280 MIP; not packaged)
+- Fenix 9 Pro 51mm → `fenix9pro51mm` (466×466 AMOLED; needs Fenix 9 device pack)
+- Fenix 7X Solar → `fenix7x` (280×280 64-colour MIP)
+- Fenix 7X Pro Solar → `fenix7xpro` (280×280 64-colour MIP)
+- Fenix 8 Solar 51mm → `fenix8solar51mm` (280×280 64-colour MIP)
+- Fenix 9 Pro Solar 51mm → `fenix9prosolar51mm` (280×280 64-colour MIP; needs
+  Fenix 9 device pack)
+- Instinct 2 Solar → `instinct2` (176×176 1-bit MIP)
+- Instinct 2X Solar → `instinct2x` (176×176 1-bit MIP, same layout as Instinct 2)
+
+Display path is chosen from screen width: compact mono at 176 px or narrower,
+colour MIP up to 320 px, AMOLED gloss above that. Fenix colour-MIP watches
+keep the Morse table (swipe / page). Instinct 2 / 2X have no touchscreen:
+START/ENTER refreshes, MENU opens diagnostics, and Morse is not shown.
 
 ## Two things to check if it doesn't work on the watch
 
-1. **Product ids.** The current `manifest.xml` IDs are `fenix8pro47mm` and
-   `fenix847mm`; both match SDK 9.2.0 and cover their 51mm AMOLED variants. If
-   a build error says a product id is invalid, use **"Monkey C: Edit Products"**
-   to select IDs recognised by that SDK.
+1. **Product ids.** The current `manifest.xml` IDs are `fenix8pro47mm`,
+   `fenix847mm`, `fenix9pro51mm`, `fenix7x`, `fenix7xpro`, `fenix7xpronowifi`,
+   `fenix8solar51mm`, `fenix9prosolar51mm`, `instinct2`, and `instinct2x`. The
+   Fenix 8 IDs match SDK 9.2.0 and cover their 51mm AMOLED variants. Fenix 9
+   51mm ids need the Fenix 9 device pack. If a build error says a product id is
+   invalid, use **"Monkey C: Edit Products"** to select IDs recognised by that
+   SDK.
 
 2. **Response content-type.** The app requests the feed as `TEXT_PLAIN`. hamqsl
    serves it as `text/xml`, which the simulator and most firmware accept. If your

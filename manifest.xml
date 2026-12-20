@@ -3,11 +3,14 @@
     HF Companion - HF band propagation conditions.
 
     NOTE ON PRODUCT IDS:
-    Garmin groups the 47mm and 51mm AMOLED models under shared Connect IQ
+    Garmin groups the 47mm and 51mm AMOLED Fenix 8 models under shared Connect IQ
     product ids. fenix8pro47mm covers Fenix 8 Pro 47mm and 51mm; fenix847mm
-    covers the non-Pro Fenix 8 47mm and 51mm. These IDs are present in SDK 9.2.0.
-    Fenix 8 Solar 51mm is a separate 280x280 MIP target (fenix8solar51mm) and
-    is intentionally not packaged by this 454x454 AMOLED-focused app.
+    covers the non-Pro Fenix 8 47mm and 51mm. Fenix 9 Pro 51mm AMOLED is its own
+    466x466 id (fenix9pro51mm). Colour MIP 280x280 targets: fenix7x (7X Solar /
+    tactix 7 / quatix 7X Solar / Enduro 2), fenix7xpro, fenix7xpronowifi,
+    fenix8solar51mm, and fenix9prosolar51mm. instinct2 covers Instinct 2 / Solar /
+    Dual Power / dezl Edition and instinct2x covers Instinct 2X Solar (both
+    176x176 1-bit MIP).
 -->
 <iq:manifest xmlns:iq="http://www.garmin.com/xml/connectiq" version="3">
     <iq:application
@@ -16,11 +19,23 @@
         launcherIcon="@Drawables.LauncherIcon"
         minSdkVersion="3.2.0"
         name="@Strings.AppName"
-        type="watch-app">
+        type="watch-app"
+        version="1.2.0">
 
         <iq:products>
             <iq:product id="fenix8pro47mm"/>
             <iq:product id="fenix847mm"/>
+            <iq:product id="fenix7x"/>
+            <iq:product id="fenix7xpro"/>
+            <iq:product id="fenix7xpronowifi"/>
+            <iq:product id="fenix8solar51mm"/>
+            <iq:product id="instinct2"/>
+            <iq:product id="instinct2x"/>
+            <!-- Fenix 9 Pro 51mm needs the Fenix 9 device pack in SDK Manager
+                 (not in SDK 9.2.0). Uncomment after installing that pack:
+            <iq:product id="fenix9pro51mm"/>
+            <iq:product id="fenix9prosolar51mm"/>
+            -->
         </iq:products>
 
         <iq:permissions>

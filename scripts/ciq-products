@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Prints the product ids in manifest.xml, one per line, skipping any that are
+# inside XML comments (such as the Fenix 9 ids waiting for their device pack).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+perl -0777 -ne 's/<!--.*?-->//gs; print "$1\n" while /<iq:product\s+id="([^"]+)"/g' manifest.xml

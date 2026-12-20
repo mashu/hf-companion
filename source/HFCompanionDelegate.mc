@@ -1,10 +1,13 @@
 import Toybox.Lang;
 import Toybox.WatchUi;
 
-// START/ENTER or a screen tap refreshes the propagation screen. On Fenix
-// (AMOLED and colour MIP), a horizontal swipe or page button switches to the
-// Morse table. Instinct 2/2X stay on propagation only. MENU toggles
-// diagnostics. BACK exits normally.
+// START/ENTER (the GPS button on Instinct) or a screen tap refreshes the
+// propagation screen. On Fenix (AMOLED and colour MIP), a swipe or the page
+// buttons switch to the Morse table. Instinct 2/2X stay on propagation only.
+// MENU toggles diagnostics. BACK exits normally.
+//
+// Event parameters are left untyped so the unit tests can call the handlers
+// directly without building system event objects.
 class HFCompanionDelegate extends WatchUi.BehaviorDelegate {
 
     var _view;
@@ -19,7 +22,7 @@ class HFCompanionDelegate extends WatchUi.BehaviorDelegate {
         return true;
     }
 
-    function onTap(evt as WatchUi.ClickEvent) as Boolean {
+    function onTap(evt) as Boolean {
         _view.refresh();
         return true;
     }
@@ -29,7 +32,7 @@ class HFCompanionDelegate extends WatchUi.BehaviorDelegate {
         return true;
     }
 
-    function onSwipe(evt as WatchUi.SwipeEvent) as Boolean {
+    function onSwipe(evt) as Boolean {
         _view.toggleScreen();
         return true;
     }

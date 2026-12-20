@@ -5,49 +5,65 @@ import Toybox.PersistedContent;
 import Toybox.Time;
 import Toybox.System;
 
-// Fetches and parses the N0NBH solar-terrestrial feed from hamqsl.com.
+// Fetches, validates, caches and holds the solar-terrestrial reading.
 //
-// CONNECTIVITY: like all Connect IQ apps, the web request travels over
-// Bluetooth through the phone's Garmin Connect app - it does NOT use the
-// Fenix 8 Pro's LTE/inReach (those are reserved for Garmin's own messaging and
-// need a subscription). If the phone isn't connected we skip the request
-// entirely to avoid an unnecessary phone data request.
+// CONNECTIVITY: Connect IQ web requests travel over Bluetooth through the
+// phone's Garmin Connect app, or over Wi-Fi on watches that have it. They
+// never use LTE/inReach. With no link available the request is skipped and
+// the screen says so.
 //
-// REFRESH POLICY is user-configurable in Garmin Connect (see settings.xml):
-//   automaticRefreshEnabled = 0 (the default): never auto-fetch; the cache is shown
-//            until the user taps.
-//   automaticRefreshEnabled = 1: an explicit opt-in to refresh when opened, but
-//            only if the cache is older than `autoRefreshMinutes`; a tap always
-//            forces a refresh.
+// REFRESH POLICY (settings.xml):
+//   * The very first open, with nothing cached, fetches once: there is
+//     nothing to show otherwise.
+//   * automaticRefreshEnabled = 0 (default): after that, only START / tap
+//     fetches.
+//   * automaticRefreshEnabled = 1: opening the app also fetches when the
+//     cache is older than autoRefreshMinutes.
+//   * A failed request latches automatic fetching off, and the latch is kept
+//     in storage, so a dead feed cannot cause a request on every open. A
+//     manual refresh always runs and clears the latch on success.
+//
+// SOURCES: see Feed.SOURCES. When a reply is rejected (wrong content type,
+// HTTP error, not the feed) the other source is tried once in the same
+// refresh, and the one that worked is remembered for next time.
 class SolarModel {
 
-    const DATA_URL = "https://www.hamqsl.com/solarxml.php";
-
-    // Minimum gap between *auto* fetch attempts (seconds) - throttle that
-    // protects the battery if the feed is unreachable and the app is opened
-    // and closed repeatedly. Manual refresh (force = true) is never throttled.
+    // Minimum gap between automatic attempts, in seconds.
     const MIN_RETRY = 120;
+    // A request with no answer after this many seconds no longer blocks a
+    // new manual refresh.
+    const LOADING_TIMEOUT = 90;
 
-    const KEY_XML  = "hfc_xml";
-    const KEY_TIME = "hfc_time";
+    const KEY_XML    = "hfc_xml";
+    const KEY_TIME   = "hfc_time";
+    const KEY_FAILED = "hfc_fail";  // code of the last failure; latches auto off
+    const KEY_SOURCE = "hfc_src";   // index into Feed.SOURCES that last worked
 
     // ---- status
     var status;        // :idle, :loading, :ok, :error, :nophone
-    var errorCode;
-    var lastCode;      // last HTTP/response code seen (diagnostics)
-    var fetchCount;    // number of network requests issued (diagnostics)
+    var errorCode;     // code of the last failure, or null
+    var lastCode;      // last response code seen (diagnostics)
+    var fetchCount;    // network requests issued this session (diagnostics)
     var hasData;
     var fetchedAt;
-    var _lastAttempt;
-    var _failed;       // latched true after a failed request; blocks auto-retry
-                       // until the user manually refreshes
+    var source;        // index into Feed.SOURCES of the last request, or null
 
-    // ---- parsed values
+    // ---- parsed values (display strings, null when unknown)
     var updated; var sfi; var sunspots; var aIndex; var kIndex;
     var xray; var aurora; var geomag; var signalNoise;
-    var bands;
+    var bands;         // [[label, day, night], ...]
+
+    // ---- test seams; production code leaves these at their defaults
+    var nowOverride;       // Number: replaces Time.now()
+    var linkOverride;      // Boolean: replaces the connection check
+    var settingsOverride;  // Dictionary: replaces Application.Properties
+    var requester;         // Method(url, params, options, callback)
+    var keyPrefix;         // prefix for storage keys, so tests use their own
 
     var _cb;
+    var _lastAttempt;
+    var _failed;
+    var _tried;            // bit mask of sources tried in this refresh
 
     function initialize(callback) {
         _cb = callback;
@@ -57,171 +73,259 @@ class SolarModel {
         fetchCount = 0;
         hasData = false;
         fetchedAt = 0;
-        _lastAttempt = 0;
+        source = null;
+        nowOverride = null;
+        linkOverride = null;
+        settingsOverride = null;
+        requester = null;
+        keyPrefix = "";
+        _lastAttempt = null;
         _failed = false;
-        _resetBands();
-    }
-
-    function _resetBands() as Void {
-        bands = [
-            ["80-40m", null, null],
-            ["30-20m", null, null],
-            ["17-15m", null, null],
-            ["12-10m", null, null]
-        ];
+        _tried = 0;
+        bands = Feed.emptyBands();
     }
 
     // ---- settings ----------------------------------------------------------
 
+    function setting(key as String) {
+        if (settingsOverride != null && settingsOverride.hasKey(key)) {
+            return settingsOverride[key];
+        }
+        try {
+            return Application.Properties.getValue(key);
+        } catch (e) {
+            return null;
+        }
+    }
+
     function automaticRefreshEnabled() as Boolean {
-        var v = null;
-        try { v = Application.Properties.getValue("automaticRefreshEnabled"); }
-        catch (e) { v = null; }
-        return v == 1;
+        var v = setting("automaticRefreshEnabled");
+        return (v instanceof Number) && v == 1;
     }
 
     function autoRefreshSeconds() as Number {
-        var v = null;
-        try { v = Application.Properties.getValue("autoRefreshMinutes"); }
-        catch (e) { v = null; }
-        if (v == null || v < 5) { v = 60; }
-        return v * 60;
+        var v = setting("autoRefreshMinutes");
+        var minutes = 60;
+        if (v instanceof Number) { minutes = v; }
+        if (minutes < 15) { minutes = 15; }
+        return minutes * 60;
     }
 
-    // ---- cache -------------------------------------------------------------
+    // The operator's own label from Garmin Connect (a grid square, a call
+    // sign, a place), or null when not set. Only a label: there is no GPS.
+    function locationLabel() {
+        var v = setting("locationLabel");
+        if (!(v instanceof String)) { return null; }
+        var t = Feed.trim(v);
+        if (t == null || t.equals("Not set")) { return null; }
+        return t;
+    }
 
-    function loadCache() as Void {
-        var xml = Application.Storage.getValue(KEY_XML);
-        var t   = Application.Storage.getValue(KEY_TIME);
-        if (xml != null) {
-            parse(xml);
-            hasData = true;
-            status = :ok;
-            fetchedAt = (t == null) ? 0 : t;
+    // ---- storage -----------------------------------------------------------
+
+    function load(key as String) {
+        try {
+            return Application.Storage.getValue(keyPrefix + key);
+        } catch (e) {
+            return null;
         }
     }
 
-    function now() as Number { return Time.now().value(); }
+    function store(key as String, value) as Void {
+        try {
+            if (value == null) {
+                Application.Storage.deleteValue(keyPrefix + key);
+            } else {
+                Application.Storage.setValue(keyPrefix + key, value);
+            }
+        } catch (e) {
+            // Storage full or unavailable: the reading still shows, it just
+            // will not survive a restart.
+        }
+    }
+
+    function loadCache() as Void {
+        var fail = load(KEY_FAILED);
+        if (fail instanceof Number) {
+            _failed = true;
+            errorCode = fail;
+        }
+
+        var xml = load(KEY_XML);
+        if (xml instanceof String) {
+            var parsed = Feed.parse(xml);
+            if (parsed != null) {
+                apply(parsed);
+                hasData = true;
+                var t = load(KEY_TIME);
+                fetchedAt = (t instanceof Number) ? t : 0;
+            }
+        }
+
+        if (_failed) {
+            status = :error;
+        } else if (hasData) {
+            status = :ok;
+        }
+    }
+
+    function preferredSource() as Number {
+        var v = load(KEY_SOURCE);
+        if ((v instanceof Number) && v >= 0 && v < Feed.SOURCES.size()) { return v; }
+        return 0;
+    }
+
+    // ---- environment -------------------------------------------------------
+
+    function now() as Number {
+        if (nowOverride != null) { return nowOverride; }
+        return Time.now().value();
+    }
+
+    // True when a web request can reach the internet: phone over Bluetooth,
+    // or Wi-Fi on watches that have it.
+    function linkAvailable() as Boolean {
+        if (linkOverride != null) { return linkOverride == true; }
+        var ds = System.getDeviceSettings();
+        if ((ds has :connectionAvailable) && ds.connectionAvailable) { return true; }
+        if (ds has :phoneConnected) { return ds.phoneConnected; }
+        return true; // assume reachable if the device cannot tell us
+    }
 
     function isStale() as Boolean {
         if (!hasData) { return true; }
-        return (now() - fetchedAt) > autoRefreshSeconds();
+        var age = now() - fetchedAt;
+        // A clock that moved backwards makes the age meaningless: refresh.
+        return age < 0 || age > autoRefreshSeconds();
     }
 
-    function phoneConnected() as Boolean {
-        var ds = System.getDeviceSettings();
-        if (ds has :phoneConnected) { return ds.phoneConnected; }
-        return true; // assume reachable if the device can't tell us
-    }
-
-    // True when auto-refresh is latched off after a failed request (diagnostics).
+    // True when automatic refresh is latched off by a failure (diagnostics).
     function autoBlocked() as Boolean { return _failed; }
+
+    // Whether the on-open check should fetch.
+    function shouldAutoFetch() as Boolean {
+        if (_failed) { return false; }
+        if (_lastAttempt != null && (now() - _lastAttempt) < MIN_RETRY) { return false; }
+        if (!hasData) { return true; }
+        return automaticRefreshEnabled() && isStale();
+    }
 
     // ---- fetch -------------------------------------------------------------
 
+    // force = true: the user pressed START or tapped. Otherwise this is the
+    // on-open check described at the top of this class.
     function fetch(force as Boolean) as Void {
-        if (status == :loading) { return; }
-
-        if (!force) {
-            // After a failed request we do NOT auto-retry - a failure latches
-            // auto-fetch off until the user taps. This is the key guard against
-            // a dead feed or flaky link draining the battery with repeated
-            // background requests.
-            if (_failed) { return; }
-            if (!automaticRefreshEnabled()) { return; }
-            if (!isStale()) { return; }                      // cache still fresh
-            if ((now() - _lastAttempt) < MIN_RETRY) { return; } // throttle
+        if (status == :loading && _lastAttempt != null
+                && (now() - _lastAttempt) < LOADING_TIMEOUT) {
+            return;
         }
+        if (!force && !shouldAutoFetch()) { return; }
 
-        // Connectivity guard: no phone link -> avoid a needless data request.
-        if (!phoneConnected()) {
+        if (!linkAvailable()) {
             _lastAttempt = now();
             status = :nophone;
             _notify();
             return;
         }
 
+        _tried = 0;
+        send(preferredSource());
+    }
+
+    function send(index as Number) as Void {
+        source = index;
+        _tried = _tried | (1 << index);
         _lastAttempt = now();
         status = :loading;
-        fetchCount = fetchCount + 1;
+        fetchCount += 1;
         _notify();
 
+        var url = Feed.SOURCES[index];
         var options = {
             :method => Communications.HTTP_REQUEST_METHOD_GET,
             :responseType => Communications.HTTP_RESPONSE_CONTENT_TYPE_TEXT_PLAIN
         };
-        Communications.makeWebRequest(DATA_URL, {}, options, method(:onReceive));
+        try {
+            if (requester != null) {
+                requester.invoke(url, {}, options, method(:onReceive));
+            } else {
+                Communications.makeWebRequest(url, {}, options, method(:onReceive));
+            }
+        } catch (e) {
+            onReceive(Feed.SEND_FAILED, null);
+        }
+    }
+
+    // The next source not yet tried in this refresh, or -1.
+    function nextUntried() as Number {
+        var n = Feed.SOURCES.size();
+        var from = (source == null) ? 0 : source;
+        for (var step = 1; step < n; step++) {
+            var i = (from + step) % n;
+            if ((_tried & (1 << i)) == 0) { return i; }
+        }
+        return -1;
     }
 
     function onReceive(responseCode as Number, data as Null or Dictionary or String or PersistedContent.Iterator) as Void {
+        // Every request sets :loading, so an answer that arrives when we are
+        // not loading belongs to a request that was already given up on.
+        var late = (status != :loading);
+        if (late && responseCode != 200) { return; }
+
         lastCode = responseCode;
-        if (responseCode == 200 && data != null) {
-            var xml = data.toString();
-            parse(xml);
-            hasData = true;
-            status = :ok;
-            fetchedAt = now();
-            _failed = false;   // success re-enables auto-refresh
-            Application.Storage.setValue(KEY_XML, xml);
-            Application.Storage.setValue(KEY_TIME, fetchedAt);
-        } else {
-            status = :error;
-            errorCode = responseCode;
-            _failed = true;    // no auto-retry; wait for a manual tap
+        var code = responseCode;
+        if (code == 200) {
+            var parsed = null;
+            if (data instanceof String) { parsed = Feed.parse(data as String); }
+            if (parsed != null) {
+                apply(parsed);
+                hasData = true;
+                status = :ok;
+                errorCode = null;
+                fetchedAt = now();
+                _failed = false;
+                store(KEY_FAILED, null);
+                store(KEY_XML, data);
+                store(KEY_TIME, fetchedAt);
+                store(KEY_SOURCE, source);
+                _notify();
+                return;
+            }
+            if (late) { return; }
+            code = Feed.BAD_FEED;
         }
+
+        // The reply was rejected: give an untried source one chance.
+        if (Feed.tryOtherSource(code)) {
+            var next = nextUntried();
+            if (next >= 0) {
+                send(next);
+                return;
+            }
+        }
+
+        status = :error;
+        errorCode = code;
+        _failed = true;
+        store(KEY_FAILED, code);
         _notify();
+    }
+
+    function apply(p as Dictionary) as Void {
+        updated     = p["updated"];
+        sfi         = p["sfi"];
+        sunspots    = p["sunspots"];
+        aIndex      = p["aIndex"];
+        kIndex      = p["kIndex"];
+        xray        = p["xray"];
+        aurora      = p["aurora"];
+        geomag      = p["geomag"];
+        signalNoise = p["signalNoise"];
+        bands       = p["bands"];
     }
 
     function _notify() as Void {
         if (_cb != null) { _cb.invoke(); }
-    }
-
-    // ---- parsing -----------------------------------------------------------
-
-    function parse(xml as String) as Void {
-        updated     = inner(xml, "<updated>",     "</updated>");
-        sfi         = inner(xml, "<solarflux>",   "</solarflux>");
-        sunspots    = inner(xml, "<sunspots>",    "</sunspots>");
-        aIndex      = inner(xml, "<aindex>",      "</aindex>");
-        kIndex      = inner(xml, "<kindex>",      "</kindex>");
-        xray        = inner(xml, "<xray>",        "</xray>");
-        aurora      = inner(xml, "<aurora>",      "</aurora>");
-        geomag      = inner(xml, "<geomagfield>", "</geomagfield>");
-        signalNoise = inner(xml, "<signalnoise>", "</signalnoise>");
-
-        bands = [
-            ["80-40m", band(xml, "80m-40m", "day"), band(xml, "80m-40m", "night")],
-            ["30-20m", band(xml, "30m-20m", "day"), band(xml, "30m-20m", "night")],
-            ["17-15m", band(xml, "17m-15m", "day"), band(xml, "17m-15m", "night")],
-            ["12-10m", band(xml, "12m-10m", "day"), band(xml, "12m-10m", "night")]
-        ];
-    }
-
-    function inner(src as String, open as String, close as String) as String or Null {
-        var i = src.find(open);
-        if (i == null) { return null; }
-        var rest = src.substring(i + open.length(), src.length());
-        var k = rest.find(close);
-        if (k == null) { return null; }
-        return trim(rest.substring(0, k));
-    }
-
-    function band(src as String, name as String, time as String) as String or Null {
-        var open = "<band name=\"" + name + "\" time=\"" + time + "\">";
-        return inner(src, open, "</band>");
-    }
-
-    function trim(s as String or Null) as String or Null {
-        if (s == null) { return null; }
-        var chars = s.toCharArray();
-        var start = 0;
-        var end = chars.size();
-        while (start < end && isSpace(chars[start])) { start++; }
-        while (end > start && isSpace(chars[end - 1])) { end--; }
-        return s.substring(start, end);
-    }
-
-    function isSpace(c as Char) as Boolean {
-        return c == ' ' || c == '\n' || c == '\r' || c == '\t';
     }
 }

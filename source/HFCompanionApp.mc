@@ -17,9 +17,10 @@ class HFCompanionApp extends Application.AppBase {
     }
 
     // Return the initial view together with its input delegate so button
-    // presses and taps refresh the data.
+    // presses and taps refresh the data. A null model makes the view create
+    // the real one (storage + network).
     function getInitialView() {
-        var view = new HFCompanionView();
+        var view = new HFCompanionView(null);
         var delegate = new HFCompanionDelegate(view);
         return [view, delegate];
     }

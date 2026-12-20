@@ -1,1 +1,5 @@
 project.manifest = manifest.xml
+
+# Unit tests live in test/. Everything there is annotated (:test), so normal
+# and release builds leave it out; `monkeyc -t` (scripts/ciq-test) includes it.
+base.sourcePath = source;test

@@ -10,4 +10,6 @@ simulator-*.png
 simulator-*.xwd
 HFCompanion*-settings.json
 log.txt
+build/
+tools/.npm/
 *.log

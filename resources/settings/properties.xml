@@ -1,8 +1,9 @@
 <properties>
     <!-- New key prevents upgrades from inheriting the former auto-refresh default. -->
     <property id="automaticRefreshEnabled" type="number">0</property>
-    <!-- Minimum minutes between automatic refreshes (only used in mode 0) -->
+    <!-- Minimum minutes between automatic refreshes (only used in mode 1) -->
     <property id="autoRefreshMinutes" type="number">60</property>
-    <!-- A manual operator-location label. Garmin Connect keeps the last value. -->
+    <!-- A manual operator-location label, shown before the feed time when it
+         fits. Garmin Connect keeps the last value. "Not set" shows nothing. -->
     <property id="locationLabel" type="string">Not set</property>
 </properties>

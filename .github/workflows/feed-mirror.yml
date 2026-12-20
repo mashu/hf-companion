@@ -1,0 +1,96 @@
+name: Feed mirror
+
+# Copies N0NBH's solar-terrestrial XML to the "feed" branch once an hour.
+#
+# Why: hamqsl.com serves the feed as text/xml. Connect IQ only accepts a text
+# body when the reply says text/plain, and strict watch firmware (Instinct 2
+# reports) rejects every hamqsl reply with -1002 / -400. The watch app falls
+# back to this copy, which raw.githubusercontent.com serves as text/plain.
+# See source/Feed.mc (SOURCES) for the app side.
+#
+# One fetch per hour from here is lighter on hamqsl.com than every watch
+# fetching on its own, and it keeps N0NBH's attribution inside the XML.
+#
+# Scheduled runs only happen on the default branch, so nothing runs until this
+# file is merged to main. Run it once by hand (Actions > Feed mirror > Run
+# workflow) to create the branch right away.
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: feed-mirror
+  cancel-in-progress: false
+
+env:
+  SOURCE_URL: https://www.hamqsl.com/solarxml.php
+  MIRROR_BRANCH: feed
+  MIRROR_FILE: solar.txt
+
+jobs:
+  mirror:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Fetch the feed
+        run: |
+          curl --fail --silent --show-error --location \
+            --max-time 60 --retry 3 --retry-delay 30 \
+            --user-agent "hf-companion-feed-mirror (+https://github.com/${GITHUB_REPOSITORY})" \
+            --output feed.xml "${SOURCE_URL}"
+          wc -c feed.xml
+
+      - name: Check it is the feed
+        run: |
+          # Same rule as the watch (Feed.parse): it must be the solardata XML
+          # with a flux value or band conditions. A firewall page or an error
+          # never replaces the last good copy.
+          grep -q '<solardata>' feed.xml
+          grep -Eq '<solarflux>[^<]*[0-9][^<]*</solarflux>|<band name=' feed.xml
+          size=$(wc -c < feed.xml)
+          if [ "${size}" -gt 32768 ]; then
+            echo "::error::feed is ${size} bytes; refusing to publish"
+            exit 1
+          fi
+
+      - name: Publish to the ${{ env.MIRROR_BRANCH }} branch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          # Skip the push when the copy has not changed.
+          if git ls-remote --exit-code --heads "${remote}" "${MIRROR_BRANCH}" >/dev/null 2>&1; then
+            curl --fail --silent --location --max-time 30 \
+              "https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/${MIRROR_BRANCH}/${MIRROR_FILE}" \
+              --output current.xml || true
+            if cmp -s feed.xml current.xml; then
+              echo "unchanged; nothing to publish"
+              exit 0
+            fi
+          fi
+
+          mkdir publish
+          cp feed.xml "publish/${MIRROR_FILE}"
+          cat > publish/README.md <<EOF
+          # Solar feed mirror
+
+          Hourly copy of ${SOURCE_URL}, made by
+          .github/workflows/feed-mirror.yml on the default branch.
+          HF Companion reads \`${MIRROR_FILE}\` when a watch rejects hamqsl's
+          text/xml reply. Data (c) Paul L Herrman (N0NBH), hamqsl.com.
+          EOF
+
+          cd publish
+          git init --quiet --initial-branch "${MIRROR_BRANCH}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .
+          git commit --quiet --message "Feed snapshot $(date -u +%Y-%m-%dT%H:%MZ)"
+          # A single commit, replaced each hour: the branch never grows.
+          git push --force --quiet "${remote}" "HEAD:${MIRROR_BRANCH}"
+          echo "published ${MIRROR_FILE} to ${MIRROR_BRANCH}"

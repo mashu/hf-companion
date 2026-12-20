@@ -1,0 +1,166 @@
+#!/usr/bin/env bash
+# Build and unit-test HF Companion for every product in manifest.xml.
+#
+# For each device this makes a normal build (proves the app compiles for that
+# watch) and a unit-test build (monkeyc -t), then runs the tests in the
+# Connect IQ simulator with that device's real fonts and screen. The rendering
+# tests draw every screen in every state, so a layout that overflows on one
+# watch fails on that watch only.
+#
+# Usage:
+#   scripts/ciq-test                 every product in manifest.xml
+#   scripts/ciq-test instinct2 ...   only these devices
+#
+# Environment:
+#   CIQ_DEVELOPER_KEY  signing key (default .ciq/developer_key.der). When it is
+#                      missing a throwaway key is generated under the output
+#                      folder: test builds do not need your real key.
+#   CIQ_OUT            output folder (default build)
+#   CIQ_SKIP_SIM=1     build only; do not start the simulator
+#   CIQ_SIM_TIMEOUT    seconds to wait for each device's tests (default 300)
+#
+# Needs the SDK bin folder on PATH (docker/ciq-entrypoint.sh does that) and the
+# device files for every product (SDK Manager, or connect-iq-sdk-manager in
+# CI). Without a display it starts Xvfb itself.
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+readonly OUT="${CIQ_OUT:-build}"
+readonly SIM_TIMEOUT="${CIQ_SIM_TIMEOUT:-300}"
+KEY="${CIQ_DEVELOPER_KEY:-.ciq/developer_key.der}"
+
+die() { printf 'ciq-test: %s\n' "$*" >&2; exit 2; }
+
+# ---- SDK ---------------------------------------------------------------------
+if ! command -v monkeyc >/dev/null 2>&1; then
+    cfg="${HOME}/.Garmin/ConnectIQ/current-sdk.cfg"
+    if [[ -r "${cfg}" ]]; then
+        PATH="$(<"${cfg}")/bin:${PATH}"
+        export PATH
+    fi
+fi
+command -v monkeyc >/dev/null 2>&1 || die "monkeyc not found: install an SDK (see README)."
+SDK_BIN="$(cd "$(dirname "$(command -v monkeyc)")" && pwd)"
+readonly SDK_BIN
+
+# ---- devices -----------------------------------------------------------------
+if [[ $# -gt 0 ]]; then
+    devices=("$@")
+else
+    mapfile -t devices < <(scripts/ciq-products)
+fi
+[[ ${#devices[@]} -gt 0 ]] || die "no products found in manifest.xml"
+
+mkdir -p "${OUT}"
+
+# ---- signing key ---------------------------------------------------------------
+if [[ ! -f "${KEY}" ]]; then
+    KEY="${OUT}/throwaway_key.der"
+    if [[ ! -f "${KEY}" ]]; then
+        printf 'No developer key; generating a throwaway one for test builds: %s\n' "${KEY}"
+        openssl genrsa -out "${OUT}/throwaway_key.pem" 4096 2>/dev/null
+        openssl pkcs8 -topk8 -inform PEM -outform DER -nocrypt \
+            -in "${OUT}/throwaway_key.pem" -out "${KEY}"
+    fi
+fi
+
+# ---- simulator ---------------------------------------------------------------
+SIM_PID=""
+XVFB_PID=""
+# shellcheck disable=SC2317  # called by the EXIT trap
+cleanup() {
+    if [[ -n "${SIM_PID}" ]]; then kill "${SIM_PID}" 2>/dev/null || true; fi
+    if [[ -n "${XVFB_PID}" ]]; then kill "${XVFB_PID}" 2>/dev/null || true; fi
+}
+trap cleanup EXIT
+
+start_simulator() {
+    if [[ -z "${DISPLAY:-}" ]]; then
+        command -v Xvfb >/dev/null 2>&1 || die "no DISPLAY and no Xvfb to provide one"
+        Xvfb :99 -screen 0 1280x1024x24 -nolisten tcp >"${OUT}/xvfb.log" 2>&1 &
+        XVFB_PID=$!
+        export DISPLAY=:99
+        sleep 2
+    fi
+    "${SDK_BIN}/simulator" >"${OUT}/simulator.log" 2>&1 &
+    SIM_PID=$!
+    sleep 5
+    kill -0 "${SIM_PID}" 2>/dev/null || {
+        cat "${OUT}/simulator.log" >&2
+        die "the simulator exited at start (missing libraries? see ${OUT}/simulator.log)"
+    }
+}
+
+# Runs the unit tests for one device; writes the monkeydo output to $2 and
+# returns its exit code (124 = timed out). Never toggles errexit: the caller
+# must see every device, not stop at the first failure.
+run_tests() {
+    local device="$1" log="$2" prg="$3" tries=0 rc
+    while :; do
+        rc=0
+        timeout "${SIM_TIMEOUT}" "${SDK_BIN}/monkeydo" "${prg}" "${device}" -t >"${log}" 2>&1 || rc=$?
+        # The simulator needs a few seconds before it accepts connections.
+        if grep -q 'Unable to communicate with' "${log}" && [[ ${tries} -lt 20 ]]; then
+            tries=$((tries + 1))
+            sleep 3
+            continue
+        fi
+        return "${rc}"
+    done
+}
+
+# ---- build + test ------------------------------------------------------------
+declare -A result
+failed=0
+[[ "${CIQ_SKIP_SIM:-0}" == "1" ]] || start_simulator
+
+for device in "${devices[@]}"; do
+    dir="${OUT}/${device}"
+    mkdir -p "${dir}"
+    printf '\n=== %s\n' "${device}"
+
+    if ! monkeyc -f monkey.jungle -d "${device}" -o "${dir}/HFCompanion.prg" \
+            -y "${KEY}" -w >"${dir}/build.log" 2>&1; then
+        cat "${dir}/build.log"
+        result[${device}]="BUILD FAILED"
+        failed=1
+        continue
+    fi
+    grep -v 'Cannot determine if container access' "${dir}/build.log" || true
+
+    if ! monkeyc -f monkey.jungle -d "${device}" -o "${dir}/HFCompanion-test.prg" \
+            -y "${KEY}" -t >"${dir}/test-build.log" 2>&1; then
+        cat "${dir}/test-build.log"
+        result[${device}]="TEST BUILD FAILED"
+        failed=1
+        continue
+    fi
+
+    if [[ "${CIQ_SKIP_SIM:-0}" == "1" ]]; then
+        result[${device}]="built (tests not run)"
+        continue
+    fi
+
+    rc=0
+    run_tests "${device}" "${dir}/test.log" "${dir}/HFCompanion-test.prg" || rc=$?
+    cat "${dir}/test.log"
+    # The runner ends with "PASSED (passed=N, failed=0, errors=0)" or
+    # "FAILED (...)". That line decides; monkeydo's exit code alone does not.
+    summary="$(grep -Eo '(PASSED|FAILED) \(passed=[^)]*\)' "${dir}/test.log" | tail -n 1 || true)"
+    if [[ "${summary}" == PASSED* ]]; then
+        result[${device}]="${summary}"
+    elif [[ ${rc} -eq 124 ]]; then
+        result[${device}]="TESTS TIMED OUT after ${SIM_TIMEOUT}s"
+        failed=1
+    else
+        result[${device}]="TESTS FAILED ${summary:-(no result line, exit ${rc})}"
+        failed=1
+    fi
+done
+
+printf '\n=== Summary\n'
+for device in "${devices[@]}"; do
+    printf '  %-22s %s\n' "${device}" "${result[${device}]:-not run}"
+done
+exit ${failed}

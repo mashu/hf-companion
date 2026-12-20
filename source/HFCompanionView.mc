@@ -708,9 +708,12 @@ class HFCompanionView extends WatchUi.View {
         var titleY = compact ? fh / 2 + 2 : py + (mip ? 12 : 18);
         dc.setColor(compact ? Theme.WHITE : (mip ? Theme.MIP_ACCENT : Theme.ACCENT2), Graphics.COLOR_TRANSPARENT);
         if (compact) {
-            dc.drawText(padX, titleY, font, "DIAGNOSTICS",
+            // Left of the sub-window; on Instinct 2 the full word is 3 px too
+            // wide for that space.
+            var title = fit(dc, font, "DIAGNOSTICS", "DIAG", headerW - padX);
+            dc.drawText(padX, titleY, font, title,
                 Graphics.TEXT_JUSTIFY_LEFT | Graphics.TEXT_JUSTIFY_VCENTER);
-            checkRight(dc, font, "DIAGNOSTICS", padX, headerW, "diag title");
+            checkRight(dc, font, title, padX, headerW, "diag title");
         } else {
             dc.drawText(w / 2, titleY, font, "DIAGNOSTICS",
                 Graphics.TEXT_JUSTIFY_CENTER | Graphics.TEXT_JUSTIFY_VCENTER);

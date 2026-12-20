@@ -218,7 +218,7 @@ for device in "${devices[@]}"; do
         result[${device}]="TESTS TIMED OUT after ${SIM_TIMEOUT}s (see ${dir}/simulator.log)"
         failed=1
     else
-        result[${device}]="TESTS FAILED ${summary:-(no result line, exit ${rc})}"
+        result[${device}]="${summary:-TESTS FAILED (no result line, exit ${rc})}"
         failed=1
     fi
 done

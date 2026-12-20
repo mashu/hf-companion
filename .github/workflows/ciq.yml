@@ -145,14 +145,18 @@ jobs:
           restore-keys: |
             ciq-devices-${{ hashFiles('manifest.xml') }}-
 
+      # The Garmin login only runs when the repository variable
+      # CIQ_GARMIN_LOGIN is "true". Use it only with an account that has
+      # two-step verification OFF: with it on, every run sends a one-time code
+      # to the account owner's phone and the login fails anyway.
       - uses: actions/setup-go@v5
-        if: steps.devices-cache.outputs.cache-hit != 'true'
+        if: steps.devices-cache.outputs.cache-hit != 'true' && vars.CIQ_GARMIN_LOGIN == 'true'
         with:
           go-version: stable
           cache: false
 
       - name: Download the device files
-        if: steps.devices-cache.outputs.cache-hit != 'true'
+        if: steps.devices-cache.outputs.cache-hit != 'true' && vars.CIQ_GARMIN_LOGIN == 'true'
         env:
           GARMIN_USERNAME: ${{ secrets.GARMIN_USERNAME }}
           GARMIN_PASSWORD: ${{ secrets.GARMIN_PASSWORD }}
@@ -184,6 +188,11 @@ jobs:
 
       - name: Check every product has its device files
         run: |
+          if [ ! -d "${CIQ_HOME}/Devices" ]; then
+            echo "::notice::No Connect IQ device files, so device builds and tests are skipped. See README, GitHub Actions setup."
+            echo "SKIP_DEVICES=1" >> "${GITHUB_ENV}"
+            exit 0
+          fi
           missing=0
           for id in $(scripts/ciq-products); do
             if [ ! -f "${CIQ_HOME}/Devices/${id}/compiler.json" ]; then
@@ -199,6 +208,7 @@ jobs:
 
       # ---- Build + unit tests on every product -----------------------------
       - name: Developer key
+        if: env.SKIP_DEVICES != '1'
         env:
           KEY_B64: ${{ secrets.CIQ_DEVELOPER_KEY_B64 }}
         run: |
@@ -212,10 +222,11 @@ jobs:
           fi
 
       - name: Build and test every product
+        if: env.SKIP_DEVICES != '1'
         run: scripts/ciq-test   # prints an ::error:: line for each failing device
 
       - name: Export the store package
-        if: env.HAVE_KEY == '1' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: env.SKIP_DEVICES != '1' && env.HAVE_KEY == '1' && github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
           if ! monkeyc -e -r -w -f monkey.jungle -o build/HFCompanion.iq \
               -y "${CIQ_DEVELOPER_KEY}"; then

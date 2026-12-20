@@ -10,6 +10,8 @@ import Toybox.Test;
 
 // Stands in for Communications.makeWebRequest: records each request and
 // never answers. Tests answer by calling SolarModel.onReceive themselves.
+// SolarModel calls request() directly (an exception thrown through
+// Method.invoke would not reach SolarModel's try/catch).
 (:test)
 class HFFakeNet {
     var urls;
@@ -62,7 +64,7 @@ class HFKit {
         m.nowOverride = HFFixtures.NOW;
         m.linkOverride = true;
         m.settingsOverride = { "automaticRefreshEnabled" => 0, "autoRefreshMinutes" => 60 };
-        m.requester = net.method(:request);
+        m.requester = net;
         return m;
     }
 
@@ -73,7 +75,7 @@ class HFKit {
         m.nowOverride = HFFixtures.NOW;
         m.linkOverride = true;
         m.settingsOverride = { "automaticRefreshEnabled" => 0, "autoRefreshMinutes" => 60 };
-        m.requester = net.method(:request);
+        m.requester = net;
         m.loadCache();
         return m;
     }

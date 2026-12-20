@@ -7,6 +7,10 @@
 # tests draw every screen in every state, so a layout that overflows on one
 # watch fails on that watch only.
 #
+# Each device gets a freshly started simulator: one reused across devices can
+# stop answering after a run (for example after a crash), and every later
+# device would then time out.
+#
 # Usage:
 #   scripts/ciq-test                 every product in manifest.xml
 #   scripts/ciq-test instinct2 ...   only these devices
@@ -70,12 +74,12 @@ if [[ ! -f "${KEY}" ]]; then
     fi
 fi
 
-# ---- simulator ---------------------------------------------------------------
+# ---- display + simulator -------------------------------------------------------
 SIM_PID=""
 XVFB_PID=""
 # shellcheck disable=SC2317  # called by the EXIT trap
 cleanup() {
-    if [[ -n "${SIM_PID}" ]]; then kill "${SIM_PID}" 2>/dev/null || true; fi
+    stop_simulator
     if [[ -n "${XVFB_PID}" ]]; then kill "${XVFB_PID}" 2>/dev/null || true; fi
 }
 trap cleanup EXIT
@@ -109,7 +113,7 @@ check_simulator_libraries() {
   or build only: CIQ_SKIP_SIM=1 scripts/ciq-test"
 }
 
-start_simulator() {
+start_display() {
     check_simulator_libraries
     if [[ "${CIQ_USE_DISPLAY:-0}" == "1" && -n "${DISPLAY:-}" ]]; then
         printf 'Simulator on %s\n' "${DISPLAY}"
@@ -118,23 +122,45 @@ start_simulator() {
     elif [[ -z "${DISPLAY:-}" ]]; then
         die "no DISPLAY and no Xvfb to provide one (apt install xvfb)"
     fi
-    "${SDK_BIN}/simulator" >"${OUT}/simulator.log" 2>&1 &
-    SIM_PID=$!
-    sleep 5
-    kill -0 "${SIM_PID}" 2>/dev/null || {
-        cat "${OUT}/simulator.log" >&2
-        die "the simulator exited at start (missing libraries? see ${OUT}/simulator.log)"
-    }
 }
 
-# Runs the unit tests for one device; writes the monkeydo output to $2 and
-# returns its exit code (124 = timed out). Never toggles errexit: the caller
-# must see every device, not stop at the first failure.
+# A fresh simulator for one device; its log is $1.
+start_simulator() {
+    local log="$1"
+    "${SDK_BIN}/simulator" >"${log}" 2>&1 &
+    SIM_PID=$!
+    sleep 3
+    if ! kill -0 "${SIM_PID}" 2>/dev/null; then
+        cat "${log}" >&2
+        die "the simulator exited at start (see ${log})"
+    fi
+}
+
+# shellcheck disable=SC2317  # also called by the EXIT trap
+stop_simulator() {
+    [[ -n "${SIM_PID}" ]] || return 0
+    kill "${SIM_PID}" 2>/dev/null || true
+    local n=0
+    while kill -0 "${SIM_PID}" 2>/dev/null && [[ ${n} -lt 50 ]]; do
+        sleep 0.1
+        n=$((n + 1))
+    done
+    kill -9 "${SIM_PID}" 2>/dev/null || true
+    wait "${SIM_PID}" 2>/dev/null || true
+    SIM_PID=""
+}
+
+# Runs the unit tests for one device. Shows the output as it comes, keeps it
+# in $2, and returns monkeydo's exit code (124 = timed out). Never toggles
+# errexit: the caller must see every device, not stop at the first failure.
 run_tests() {
     local device="$1" log="$2" prg="$3" tries=0 rc
     while :; do
         rc=0
-        timeout "${SIM_TIMEOUT}" "${SDK_BIN}/monkeydo" "${prg}" "${device}" -t >"${log}" 2>&1 || rc=$?
+        timeout "${SIM_TIMEOUT}" "${SDK_BIN}/monkeydo" "${prg}" "${device}" -t 2>&1 \
+            | tee "${log}" \
+            | grep --line-buffered -v -e 'Unable to communicate with' -e '^Picked up ' \
+            || rc=${PIPESTATUS[0]}
         # The simulator needs a few seconds before it accepts connections.
         if grep -q 'Unable to communicate with' "${log}" && [[ ${tries} -lt 20 ]]; then
             tries=$((tries + 1))
@@ -148,7 +174,7 @@ run_tests() {
 # ---- build + test ------------------------------------------------------------
 declare -A result
 failed=0
-[[ "${CIQ_SKIP_SIM:-0}" == "1" ]] || start_simulator
+[[ "${CIQ_SKIP_SIM:-0}" == "1" ]] || start_display
 
 for device in "${devices[@]}"; do
     dir="${OUT}/${device}"
@@ -177,16 +203,19 @@ for device in "${devices[@]}"; do
         continue
     fi
 
+    printf 'Running the unit tests in a fresh simulator (timeout %ss)...\n' "${SIM_TIMEOUT}"
+    start_simulator "${dir}/simulator.log"
     rc=0
     run_tests "${device}" "${dir}/test.log" "${dir}/HFCompanion-test.prg" || rc=$?
-    cat "${dir}/test.log"
+    stop_simulator
+
     # The runner ends with "PASSED (passed=N, failed=0, errors=0)" or
     # "FAILED (...)". That line decides; monkeydo's exit code alone does not.
     summary="$(grep -Eo '(PASSED|FAILED) \(passed=[^)]*\)' "${dir}/test.log" | tail -n 1 || true)"
     if [[ "${summary}" == PASSED* ]]; then
         result[${device}]="${summary}"
     elif [[ ${rc} -eq 124 ]]; then
-        result[${device}]="TESTS TIMED OUT after ${SIM_TIMEOUT}s"
+        result[${device}]="TESTS TIMED OUT after ${SIM_TIMEOUT}s (see ${dir}/simulator.log)"
         failed=1
     else
         result[${device}]="TESTS FAILED ${summary:-(no result line, exit ${rc})}"

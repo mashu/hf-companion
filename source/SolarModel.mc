@@ -57,7 +57,7 @@ class SolarModel {
     var nowOverride;       // Number: replaces Time.now()
     var linkOverride;      // Boolean: replaces the connection check
     var settingsOverride;  // Dictionary: replaces Application.Properties
-    var requester;         // Method(url, params, options, callback)
+    var requester;         // object with request(url, params, options, callback)
     var keyPrefix;         // prefix for storage keys, so tests use their own
 
     var _cb;
@@ -246,14 +246,22 @@ class SolarModel {
             :responseType => Communications.HTTP_RESPONSE_CONTENT_TYPE_TEXT_PLAIN
         };
         try {
+            // Direct calls, not Method.invoke: an exception thrown through
+            // invoke is not caught by this try.
             if (requester != null) {
-                requester.invoke(url, {}, options, method(:onReceive));
+                requester.request(url, {}, options, method(:onReceive));
             } else {
-                Communications.makeWebRequest(url, {}, options, method(:onReceive));
+                request(url, {}, options, method(:onReceive));
             }
         } catch (e) {
             onReceive(Feed.SEND_FAILED, null);
         }
+    }
+
+    // The real network call. Tests set `requester` to a fake object with the
+    // same method.
+    function request(url, params, options, callback) as Void {
+        Communications.makeWebRequest(url, params, options, callback);
     }
 
     // The next source not yet tried in this refresh, or -1.

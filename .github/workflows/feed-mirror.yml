@@ -1,6 +1,7 @@
 name: Feed mirror
 
-# Copies N0NBH's solar-terrestrial XML to the "feed" branch once an hour.
+# Copies N0NBH's solar-terrestrial XML to the "feed" branch, at most once an
+# hour.
 #
 # Why: hamqsl.com serves the feed as text/xml. Connect IQ only accepts a text
 # body when the reply says text/plain, and strict watch firmware (Instinct 2
@@ -11,9 +12,15 @@ name: Feed mirror
 # One fetch per hour from here is lighter on hamqsl.com than every watch
 # fetching on its own, and it keeps N0NBH's attribution inside the XML.
 #
-# Scheduled runs only happen on the default branch, so nothing runs until this
-# file is merged to main. Run it once by hand (Actions > Feed mirror > Run
-# workflow) to create the branch right away.
+# hamqsl.com sits behind a Sucuri firewall, which now and then answers a cloud
+# runner with its own page instead of the feed. That is not an error: the run
+# logs a warning and the last good copy stays published. The run fails only
+# when the published copy is older than STALE_HOURS, so a lasting block is
+# noticed.
+#
+# Scheduled runs only happen on the default branch, and GitHub delays or skips
+# some of them when it is busy. Run it by hand (Actions > Feed mirror > Run
+# workflow) to refresh the copy at once.
 
 on:
   schedule:
@@ -31,6 +38,7 @@ env:
   SOURCE_URL: https://www.hamqsl.com/solarxml.php
   MIRROR_BRANCH: feed
   MIRROR_FILE: solar.txt
+  STALE_HOURS: 24
 
 jobs:
   mirror:
@@ -38,27 +46,67 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Fetch the feed
-        run: |
-          curl --fail --silent --show-error --location \
-            --max-time 60 --retry 3 --retry-delay 30 \
-            --user-agent "hf-companion-feed-mirror (+https://github.com/${GITHUB_REPOSITORY})" \
-            --output feed.xml "${SOURCE_URL}"
-          wc -c feed.xml
-
-      - name: Check it is the feed
+        id: fetch
         run: |
           # Same rule as the watch (Feed.parse): it must be the solardata XML
-          # with a flux value or band conditions. A firewall page or an error
-          # never replaces the last good copy.
-          grep -q '<solardata>' feed.xml
-          grep -Eq '<solarflux>[^<]*[0-9][^<]*</solarflux>|<band name=' feed.xml
-          size=$(wc -c < feed.xml)
-          if [ "${size}" -gt 32768 ]; then
-            echo "::error::feed is ${size} bytes; refusing to publish"
+          # with a flux value or band conditions, small enough for a watch.
+          # A firewall page or an error never replaces the last good copy.
+          is_feed() {
+            [ "$(wc -c < feed.xml)" -le 32768 ] &&
+              grep -q '<solardata>' feed.xml &&
+              grep -Eq '<solarflux>[^<]*[0-9][^<]*</solarflux>|<band name=' feed.xml
+          }
+
+          # Prints the start of what came back, as plain text. Workflow
+          # commands are switched off around it, so a page cannot issue them.
+          show_reply() {
+            local token
+            token="$(cat /proc/sys/kernel/random/uuid)"
+            echo "::group::What came back (first 600 bytes)"
+            echo "::stop-commands::${token}"
+            head -c 600 feed.xml | tr -cd '[:print:]\n\t'
+            echo
+            echo "::${token}::"
+            echo "::endgroup::"
+          }
+
+          for attempt in 1 2 3; do
+            if [ "${attempt}" -gt 1 ]; then
+              sleep 60
+            fi
+            : > feed.xml
+            info="$(curl --silent --show-error --location --max-time 60 \
+              --user-agent "hf-companion-feed-mirror (+https://github.com/${GITHUB_REPOSITORY})" \
+              --write-out 'HTTP %{http_code}, %{content_type}' \
+              --output feed.xml "${SOURCE_URL}")" || info="${info} (curl exit $?)"
+            echo "attempt ${attempt}: ${info}, $(wc -c < feed.xml) bytes"
+            if is_feed; then
+              echo "ok=true" >> "${GITHUB_OUTPUT}"
+              exit 0
+            fi
+            show_reply
+          done
+          echo "ok=false" >> "${GITHUB_OUTPUT}"
+
+      - name: Keep the last good copy
+        if: steps.fetch.outputs.ok != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if ! when="$(gh api "repos/${GITHUB_REPOSITORY}/branches/${MIRROR_BRANCH}" \
+            --jq '.commit.commit.committer.date')"; then
+            echo "::error::hamqsl.com did not send the feed, and there is no published copy yet"
             exit 1
           fi
+          age=$(( ($(date -u +%s) - $(date -u -d "${when}" +%s)) / 3600 ))
+          if [ "${age}" -ge "${STALE_HOURS}" ]; then
+            echo "::error::hamqsl.com did not send the feed, and the published copy is ${age} h old (from ${when})"
+            exit 1
+          fi
+          echo "::warning::hamqsl.com did not send the feed this time; keeping the copy from ${when} (${age} h old)"
 
       - name: Publish to the ${{ env.MIRROR_BRANCH }} branch
+        if: steps.fetch.outputs.ok == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -79,7 +127,7 @@ jobs:
           cat > publish/README.md <<EOF
           # Solar feed mirror
 
-          Hourly copy of ${SOURCE_URL}, made by
+          Copy of ${SOURCE_URL}, refreshed at most once an hour by
           .github/workflows/feed-mirror.yml on the default branch.
           HF Companion reads \`${MIRROR_FILE}\` when a watch rejects hamqsl's
           text/xml reply. Data (c) Paul L Herrman (N0NBH), hamqsl.com.
@@ -91,6 +139,6 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add .
           git commit --quiet --message "Feed snapshot $(date -u +%Y-%m-%dT%H:%MZ)"
-          # A single commit, replaced each hour: the branch never grows.
+          # A single commit, replaced each time: the branch never grows.
           git push --force --quiet "${remote}" "HEAD:${MIRROR_BRANCH}"
           echo "published ${MIRROR_FILE} to ${MIRROR_BRANCH}"

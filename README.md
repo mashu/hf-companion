@@ -68,8 +68,8 @@ never said why.
 From 1.3.0 the app has two sources (`SOURCES` in `source/Feed.mc`):
 
 1. `https://www.hamqsl.com/solarxml.php`, the original feed;
-2. `https://raw.githubusercontent.com/mashu/hf-companion/feed/solar.txt`, an
-   hourly copy of the same XML that GitHub serves as `text/plain`.
+2. `https://raw.githubusercontent.com/mashu/hf-companion/feed/solar.txt`, a
+   regularly refreshed copy of the same XML that GitHub serves as `text/plain`.
 
 If a source's reply is rejected (wrong content type, bad body, an HTTP error,
 a reply too large for the watch, or a page that is not the feed), the app
@@ -78,11 +78,19 @@ and **remembers the one that worked**, so a watch that needs the copy uses it
 first from then on. Link problems (no phone, Bluetooth timeouts) do not
 switch sources, because the other source would fail the same way.
 
-The copy is made by `.github/workflows/feed-mirror.yml`: once an hour it
-downloads the feed, checks it really is the solar XML, and force-pushes a
-single commit to the `feed` branch (the branch never grows). One fetch per
-hour from GitHub is lighter on hamqsl.com than every watch fetching on its
-own, and N0NBH's attribution stays inside the XML.
+The copy is made by `.github/workflows/feed-mirror.yml`: it downloads the
+feed, checks it really is the solar XML, and force-pushes a single commit to
+the `feed` branch (the branch never grows). One fetch per hour from GitHub is
+lighter on hamqsl.com than every watch fetching on its own, and N0NBH's
+attribution stays inside the XML.
+
+The workflow is scheduled once an hour, but GitHub starts scheduled runs late
+and skips some when it is busy, so in practice the copy is refreshed every few
+hours (gaps of 4–8 hours have been seen). hamqsl.com's firewall sometimes
+answers a GitHub runner with its own page instead of the feed. The run then
+retries twice, keeps the last good copy and logs a warning. It fails (and
+GitHub emails you) only when the published copy is more than 24 hours old
+(`STALE_HOURS` in the workflow).
 
 **The mirror must be running before 1.3.0 is released:**
 
@@ -244,7 +252,8 @@ Two workflows, neither needs secrets:
 
 - **Checks** (`ciq.yml`): the two checks above, on every push and pull
   request.
-- **Feed mirror** (`feed-mirror.yml`): the hourly copy of the feed (see
+- **Feed mirror** (`feed-mirror.yml`): the copy of the feed, scheduled
+  hourly; a warning (not a failure) when hamqsl.com sends something else (see
   [Where the data comes from](#where-the-data-comes-from-and-why-instinct-did-not-update)).
 
 Nothing logs in to Garmin from GitHub. If you added `GARMIN_USERNAME` /
@@ -483,7 +492,8 @@ sibling. Colour MIP and Fenix 9 51mm each have their own ids:
    phone. The [message table](#on-screen-messages) explains the codes.
 2. **`Link no`** — open Garmin Connect on the phone and check Bluetooth.
 3. **`Err -1002` / `-400` on both sources** — check the mirror is updating
-   (the raw URL above) and that the phone has internet.
+   (the raw URL above, or the **Feed mirror** runs on the Actions page) and
+   that the phone has internet.
 4. **Product ids.** If a build error says a product id is invalid, use
    **"Monkey C: Edit Products"** to select IDs recognised by that SDK. Fenix 9
    51mm ids need the Fenix 9 device pack.
@@ -522,6 +532,6 @@ This project's source code is MIT-licensed; the Garmin Connect IQ SDK remains pr
 
 Solar-terrestrial data © Paul L Herrman (N0NBH), hamqsl.com. Please keep the
 refresh interval at an hour or more — it's what the feed asks of clients. The
-mirror fetches it once an hour for every watch that needs it. Propagation
+mirror fetches it at most once an hour for every watch that needs it. Propagation
 predictions are a guide only; the sure way to know a band is open is to get on
 the air. 73!
